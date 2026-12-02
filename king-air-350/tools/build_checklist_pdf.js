@@ -1,22 +1,34 @@
-/* Build a printable PDF of the normal checklist from the data in ../index.html.
-   Usage: node king-air-350/tools/build_checklist_pdf.js
-   Output: king-air-350/checklist/ka350-normal-checklist.pdf
+/* Build a printable normal-checklist PDF.
+   King Air 350 (data from ../index.html):  node king-air-350/tools/build_checklist_pdf.js
+   Another aircraft, from a config module:  node king-air-350/tools/build_checklist_pdf.js king-air-200/checklist/ka200-checklist.js
+   A config module exports { sections, pages, title, sub, foot, footer, out }; see ka200-checklist.js.
    Uses the fonts embedded in ../offline/index.html (run build_offline.py first). */
 const fs = require("fs");
 const path = require("path");
 const { chromium } = require("playwright");
 
 const ROOT = path.resolve(__dirname, "..");
-/* one page per list: ground phases, then flight phases */
-const PAGES = [["engine-start", "before-taxi", "before-takeoff"], ["climb", "cruise", "descent", "before-landing", "after-landing"]];
 
-const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
-const a = html.indexOf("const CK_SRC = ["), b = html.indexOf("\n];\n", a);
-if (a < 0 || b < 0) throw new Error("CK_SRC not found in index.html");
-const CK_SRC = new Function(html.slice(a, b + 3) + "\nreturn CK_SRC;")();
+function ka350Config() {
+  const html = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  const a = html.indexOf("const CK_SRC = ["), b = html.indexOf("\n];\n", a);
+  if (a < 0 || b < 0) throw new Error("CK_SRC not found in index.html");
+  return {
+    sections: new Function(html.slice(a, b + 3) + "\nreturn CK_SRC;")(),
+    /* one page per list: ground phases, then flight phases */
+    pages: [["engine-start", "before-taxi", "before-takeoff"], ["climb", "cruise", "descent", "before-landing", "after-landing"]],
+    title: "King Air 350 · Normal Checklist",
+    sub: "B300 · Section 4 Normal Procedures<br>Engine Start to After Landing",
+    foot: "Numbers follow the manual, so gaps mark omitted items. Training aid only; the approved AFM checklist governs.",
+    footer: "King Air 350 Normal Checklist · training aid only",
+    out: path.join(ROOT, "checklist", "ka350-normal-checklist.pdf"),
+  };
+}
+const CFG = process.argv[2] ? require(path.resolve(process.argv[2])) : ka350Config();
+const CK_SRC = CFG.sections, PAGES = CFG.pages;
 
 /* same line format the site parses: [indent][+|*] num  Item | COMMAND */
-const RE = /^( *)([+*])?\s*(\d+\.|[a-z]\.|\d+\)|[a-z]\)|•)?\s*([^|]*?)\s*(?:\|\s*(.*))?$/;
+const RE = /^( *)([+*])?\s*(\d+[a-z]?\.|[a-z]\.|\d+\)|[a-z]\)|•)?\s*([^|]*?)\s*(?:\|\s*(.*))?$/;
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function rowsOf(src) {
@@ -85,16 +97,15 @@ h2 { break-after: avoid; font-family: "Barlow Condensed", sans-serif; font-weigh
 .l0 > .body .item { font-weight: 600; }
 .foot { break-inside: avoid; margin-top: 4pt; font-size: 6.8pt; color: #555; border-top: 0.5pt solid #ccd4dc; padding-top: 3pt; }
 </style></head><body>
-<header><h1>King Air 350 · Normal Checklist</h1><div class="sub">B300 · Section 4 Normal Procedures<br>Engine Start to After Landing</div></header>
+<header><h1>${esc(CFG.title)}</h1><div class="sub">${CFG.sub}</div></header>
 ${PAGES.map((ids, i) => `<div class="cols">
 ${ids.map(id => sectionHtml(secOf(id))).join("\n")}
-${i === PAGES.length - 1 ? `<p class="foot">Numbers follow the manual, so gaps mark omitted items. Training aid only; the approved AFM checklist governs.</p>` : ""}
+${i === PAGES.length - 1 ? `<p class="foot">${CFG.foot}</p>` : ""}
 </div>`).join("\n")}
 </body></html>`;
 
 (async () => {
-  const outDir = path.join(ROOT, "checklist");
-  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(path.dirname(CFG.out), { recursive: true });
   const browser = await chromium.launch();
   const p = await browser.newPage();
   await p.setContent(page, { waitUntil: "load" });
@@ -104,12 +115,15 @@ ${i === PAGES.length - 1 ? `<p class="foot">Numbers follow the manual, so gaps m
   await p.emulateMedia({ media: "print" });
   const over = await p.$$eval(".cols", cs => cs.map((c, i) => c.scrollWidth > c.clientWidth + 1 ? i + 1 : 0).filter(Boolean));
   if (over.length) throw new Error("content overflows page(s) " + over.join(", ") + "; shrink the type or move a section");
-  const out = path.join(outDir, "ka350-normal-checklist.pdf");
+  const out = CFG.out;
   await p.pdf({
     path: out, format: "Letter", printBackground: true, preferCSSPageSize: true,
     displayHeaderFooter: true, headerTemplate: "<span></span>",
-    footerTemplate: `<div style="width:100%;font-family:Arial,sans-serif;font-size:7px;color:#666;padding:0 0.45in;display:flex;justify-content:space-between"><span>King Air 350 Normal Checklist · training aid only</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
+    footerTemplate: `<div style="width:100%;font-family:Arial,sans-serif;font-size:7px;color:#666;padding:0 0.45in;display:flex;justify-content:space-between"><span>${esc(CFG.footer)}</span><span>Page <span class="pageNumber"></span> of <span class="totalPages"></span></span></div>`,
   });
+  /* a page that spills onto an extra sheet means the layout needs adjusting */
+  const n = (fs.readFileSync(out, "latin1").match(/\/Type\s*\/Page\b/g) || []).length;
+  if (n !== PAGES.length) throw new Error(`expected ${PAGES.length} pages, got ${n}; rebalance the pages list`);
   if (process.env.CK_HTML) fs.writeFileSync(process.env.CK_HTML, page);
   await browser.close();
   console.log("wrote", out);
